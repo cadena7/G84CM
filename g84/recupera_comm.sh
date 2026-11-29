@@ -1,4 +1,5 @@
 #!/bin/bash
+
 #sudo apt install sshpass
 
 sshpass -p "p4guiador" ssh -o StrictHostKeyChecking=no guiador@192.168.0.208 "
@@ -6,4 +7,5 @@ sshpass -p "p4guiador" ssh -o StrictHostKeyChecking=no guiador@192.168.0.208 "
   sudo supervisorctl restart mqtt ;
   sudo supervisorctl restart espejo_mqtt
 "
+
 

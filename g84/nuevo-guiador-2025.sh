@@ -26,9 +26,9 @@ sleep 1
 
 
 
-. $HOME/instrumentacion/pon_amb_84.sh
-export INSTRUMENTACION=$HOME/instrumentacion
-export LD_LIBRARY_PATH=$INSTRUMENTACION/lib/
+#. $HOME/instrumentacion/pon_amb_84.sh
+#export INSTRUMENTACION=$HOME/instrumentacion
+#export LD_LIBRARY_PATH=$INSTRUMENTACION/lib/
 
 rm -r -f /tmp/gsc-tmp
 mkdir -p /tmp/gsc-tmp
@@ -43,4 +43,7 @@ rm /tmp/autoguiado.log
 
 
 #$ELFAUCET 4957 --in --out /bin/bash $INSTRUMENTACION/bin/trad-guiado.sh &
+
+
+
 

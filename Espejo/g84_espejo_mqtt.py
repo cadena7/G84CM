@@ -2,7 +2,7 @@
 
 '''
 ESPEJO DEL GUIADOR DEL TEL84CM - CLASE DE MQTT
-Version 0.1-dev          7/noviembre/2025
+Version 0.2              28/noviembre/2026
 Edgar Omar Cadena Zepeda
 IA-UNAM-ENS
 cadena@astro.unam.mx
@@ -26,143 +26,156 @@ mosquitto_pub -h 192.168.0.4 -t oan/control/84cm/guiador/espejo/control -m SACA
 
 
 Funciones Añadidas:
-Ver. 0.1 - En Desarrollo
+Ver. 0.2 - Reintento al arrancar sin broker y reconexión automática tras cortes.
+Restaura la suscripción y publica el estado actualizado del espejo.
+Las consultas locales se ejecutan en un hilo separado. Se descartan órdenes
+retenidas y órdenes pendientes de sesiones anteriores.
 '''
 
 
 
-# Modulos externos
-import time, datetime
-import os
-import sys
-import paho.mqtt.client as mqtt
 import subprocess
-from threading import Thread
+import time
+from queue import Empty, Full, Queue
+from threading import Event, Thread
+
+import paho.mqtt.client as mqtt
 import simplejson as json
 
-# Esperar 7 segundos antes de ejecutar el resto del programa
-time.sleep(7)
 
-# MQTT IP
-LOCAL_IP = "nc 192.168.0.208 7777"
-ESPEJO_IP = "nc localhost 7777"
-#MQTT_HOST = "192.168.0.4"  # Broker Labo Ensenada
-MQTT_HOST = "192.168.0.239"   # Broker Tel 84cm
-
-MQTT_TOPIC = "oan/control/84cm/guiador/espejo/#"
+MQTT_HOST = "192.168.0.239"
 MQTT_CONTROL = "oan/control/84cm/guiador/espejo/control"
 MQTT_ESTADO = "oan/control/84cm/guiador/espejo/estado"
+COMANDOS = {
+    "INIT": "INIT", "INICIO": "INIT", "METE": "METE", "SACA": "SACA",
+    "STOP": "STOP", "PARA": "STOP", "ESTADO": "ESTADO", "STATUS": "ESTADO",
+}
+CAMPOS_ESTADO = (
+    "ESPEJO_INIT", "ESPEJO_METIDO", "ESPEJO_SACADO",
+    "ESPEJO_POS_DESEADA", "ESPEJO_ESTADO", "ESPEJO_STOP",
+)
 
 
-# MQTT on_connect
-def on_connect(client, user_data, flags, rc):
-    print ("Resultado de conexion: " + str(rc))
-    client.subscribe(MQTT_TOPIC)
-    print ("Conectado a: " + MQTT_TOPIC)
+class PuenteEspejo:
+    def __init__(self, client):
+        self.client = client
+        self.sesion = None
+        self.suscripcion = None
+        self.ordenes = Queue(maxsize=16)
+        self.fin = Event()
 
+    def on_connect(self, client, userdata, flags, rc):
+        self.sesion = None
+        self.suscripcion = None
+        if rc != 0:
+            print(f"[MQTT] Conexión rechazada ({rc})", flush=True)
+            return
+        resultado, mid = client.subscribe(MQTT_CONTROL)
+        if resultado == mqtt.MQTT_ERR_SUCCESS:
+            self.suscripcion = mid
+        else:
+            print(f"[MQTT] No se pudo solicitar suscripción ({resultado})", flush=True)
 
-# MQTT on_message
-def on_message(client, user_data, msg):
-    #status = str(msg.payload)
-    #print ("Received message '" + str(msg.payload.decode("utf-8")) + "' on topic '" + str(msg.topic) + "' with QoS " + str(msg.qos))
-    topic = str(msg.topic)   # decodificar la string
-    status = str(msg.payload.decode("utf-8"))   # decodificar la string
-    status2 = status.upper() # convertir a mayusculas
-    print ("Topico MQTT: " + topic + " Mensaje MQTT: " + status)
+    def on_subscribe(self, client, userdata, mid, granted_qos):
+        if mid != self.suscripcion:
+            return
+        self.suscripcion = None
+        if not granted_qos or granted_qos[0] == 128:
+            print("[MQTT] Suscripción de control rechazada", flush=True)
+            return
+        self.sesion = object()
+        print(f"[MQTT] Suscrito a {MQTT_CONTROL}", flush=True)
 
-    if topic == MQTT_CONTROL:
-        if status2 == 'STATUS' or status2 == "ESTADO":
-            publicaestado()
+    def on_disconnect(self, client, userdata, rc):
+        self.sesion = None
+        self.suscripcion = None
+        if rc != 0:
+            print(f"[MQTT] Conexión perdida ({rc}). Reintentando", flush=True)
 
-        elif status2 == 'INIT' or status2 == "INICIO":
-            initespejo = subprocess.Popen(ESPEJO_IP, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr = subprocess.PIPE)
-            print ("[+] SOLICITANDO INIT")
-            initespejo1 = initespejo.communicate(str.encode("INIT"))
-            initespejo.kill()
-            print ("[+] INICIO ESPEJO OK")
-            publicaestado()
-
-        elif status2 == 'METE':
-            meteespejo = subprocess.Popen(ESPEJO_IP, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            print("[+] SOLICITANDO METE")
-            meteespejo1 = meteespejo.communicate(str.encode("METE"))
-            meteespejo.kill()
-            print("[+] METE ESPEJO OK")
-            publicaestado()
-
-        elif status2 == 'SACA':
-            sacaespejo = subprocess.Popen(ESPEJO_IP, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            print("[+] SOLICITANDO SACA")
-            sacaespejo1 = sacaespejo.communicate(str.encode("SACA"))
-            sacaespejo.kill()
-            print("[+] SACA ESPEJO OK")
-            publicaestado()
-
-        elif status2 == 'STOP' or status2 == "PARA":
-            stopespejo = subprocess.Popen(ESPEJO_IP, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr = subprocess.PIPE)
-            print ("[+] SOLICITANDO STOP ESPEJO")
-            stopespejo1 = stopespejo.communicate(str.encode("STOP"))
-            stopespejo.kill()
-            print ("[+] STOP ESPEJO OK")
-            publicaestado()
-
-
-def publicaestado():
-    estado = subprocess.Popen(ESPEJO_IP, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr = subprocess.PIPE)
-    estado1 = estado.communicate(str.encode("ESTADO"))[0]  #regresa un tuple [0,1]
-    print ("[+] SOLICITANDO VARIABLES ESTADO ESPEJO")
-    #print(estado1)
-    estadojson = estado1.decode('utf-8')    #decodificar el mensaje
-    #print(estadojson)
-    estado.kill()
-    estadojson1 = json.loads(estadojson)
-    msg = {
-        'ESPEJO_INIT': estadojson1['ESPEJO_INIT'],
-        'ESPEJO_METIDO': estadojson1['ESPEJO_METIDO'],
-        'ESPEJO_SACADO': estadojson1['ESPEJO_SACADO'],
-        'ESPEJO_POS_DESEADA': estadojson1['ESPEJO_POS_DESEADA'],
-        'ESPEJO_ESTADO': estadojson1['ESPEJO_ESTADO'],
-        'ESPEJO_STOP': estadojson1['ESPEJO_STOP']
-        }
-    msg_json = json.dumps(msg, separators=(',', ':'), sort_keys=True) #data serialized
-    #print(msg_json)
-    client.publish(MQTT_ESTADO, msg_json, retain=True)
-    print ("[+] STATUS DE VARIABLES ENVIADO OK")
-
-
-
-
-#Loop que publica los datos de estado en el broker MQTT
-class MQTTLOOP(Thread):
-    def __init__(self):
-        Thread.__init__(self)
-        print ("[+] Inicia thread de monitoreo de estado y publicacion en MQTT")
-
-    def run(self):
-        while True :
+    def on_message(self, client, userdata, msg):
+        sesion = self.sesion
+        if sesion is None or msg.topic != MQTT_CONTROL or msg.retain:
+            return
+        try:
+            comando = COMANDOS.get(msg.payload.decode("utf-8").strip().upper())
+        except UnicodeDecodeError:
+            return
+        if comando is not None:
             try:
-                publicaestado()
-            except:
-                pass
-            time.sleep(2) #actualiza el estado en MQTT cada 2 segundos
+                self.ordenes.put_nowait((sesion, comando))
+            except Full:
+                print(f"[ESPEJO] Cola llena. Orden descartada: {comando}", flush=True)
+
+    def consulta_espejo(self, comando):
+        return subprocess.run(
+            ["nc", "localhost", "7777"],
+            input=comando.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=5,
+            check=True,
+        ).stdout
+
+    def publica_estado(self, sesion):
+        estado = json.loads(self.consulta_espejo("ESTADO").decode("utf-8"))
+        payload = json.dumps(
+            {campo: estado[campo] for campo in CAMPOS_ESTADO},
+            separators=(",", ":"), sort_keys=True,
+        )
+        if self.sesion is sesion:
+            resultado = self.client.publish(MQTT_ESTADO, payload, retain=True)
+            if resultado.rc != mqtt.MQTT_ERR_SUCCESS:
+                print(f"[MQTT] No se publicó el estado ({resultado.rc})", flush=True)
+
+    def trabaja(self):
+        ultima_sesion = None
+        proximo_estado = 0
+        while not self.fin.is_set():
+            try:
+                sesion_orden, comando = self.ordenes.get(timeout=0.2)
+            except Empty:
+                sesion_orden, comando = None, None
+
+            sesion = self.sesion
+            if sesion is None or self.fin.is_set():
+                continue
+            try:
+                if sesion_orden is sesion:
+                    if comando != "ESTADO":
+                        self.consulta_espejo(comando)
+                    proximo_estado = 0
+                if self.sesion is sesion and (
+                    sesion is not ultima_sesion or time.monotonic() >= proximo_estado
+                ):
+                    ultima_sesion = sesion
+                    proximo_estado = time.monotonic() + 2
+                    self.publica_estado(sesion)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+                print(f"[ESPEJO] Falló la comunicación local: {error}", flush=True)
 
 
-# Programa Principal
-try:
-    print ("[+] INTERPRETE MQTT DEL ESPEJO DEL GUIADOR DE TELESCOPIO 84CM Iniciado! Presione CTRL+C para Salir")
+def main():
+    time.sleep(7)
     client = mqtt.Client()
-    client.connect(MQTT_HOST, 1883, 60)
-    client.on_connect = on_connect
-    client.on_message = on_message
-    #client.loop_start()
+    puente = PuenteEspejo(client)
+    client.on_connect = puente.on_connect
+    client.on_subscribe = puente.on_subscribe
+    client.on_disconnect = puente.on_disconnect
+    client.on_message = puente.on_message
+    client.reconnect_delay_set(min_delay=1, max_delay=30)
+    client.connect_async(MQTT_HOST, 1883, keepalive=15)
 
-    MQTTloop = MQTTLOOP()
-    MQTTloop.setDaemon(True)
-    MQTTloop.start()
-    client.loop_forever()
+    trabajador = Thread(target=puente.trabaja, name="espejo-local", daemon=True)
+    trabajador.start()
+    try:
+        client.loop_forever(retry_first_connection=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        puente.fin.set()
+        client.disconnect()
+        trabajador.join()
 
 
-except (KeyboardInterrupt, SystemExit): # If CTRL+C is pressed, exit cleanly:
-    print("Adios Viajero")
-    client.loop_stop()
-    sys.exit()
+if __name__ == "__main__":
+    main()
